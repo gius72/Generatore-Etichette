@@ -1,6 +1,7 @@
 import streamlit as st
 import pandas as pd
 import os
+import datetime
 from openpyxl import load_workbook
 from openpyxl.styles import Alignment, PatternFill, Font, Border, Side
 import re
@@ -386,36 +387,120 @@ def calcola_font_viaggio(testo, font_base=88):
     return font_base
 
 
+def _da_numero_data(valore):
+    """Converte un numero Excel (frazione di giorno o seriale con data) in (g, m, h, mi)."""
+    try:
+        numero = float(valore)
+    except (TypeError, ValueError):
+        return None
+    if 0 <= numero < 1:                       # solo orario
+        minuti = int(round(numero * 24 * 60)) % (24 * 60)
+        return None, None, minuti // 60, minuti % 60
+    if 1 <= numero <= 2958465:                # seriale Excel (data, con eventuale ora)
+        istante = datetime.datetime(1899, 12, 30) + datetime.timedelta(days=numero)
+        return istante.day, istante.month, istante.hour, istante.minute
+    return None
+
+
+def _estrai_data_ora(value):
+    """
+    Estrae (giorno, mese, ore, minuti) da datetime/time o da stringhe in formati
+    diversi: italiano DD/MM/YYYY HH:MM, ISO YYYY/MM/DD HH:MM, con punti o secondi,
+    solo ora, seriali Excel. Restituisce None se non riconosce nulla.
+    """
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        pass
+
+    if isinstance(value, datetime.datetime):
+        return value.day, value.month, value.hour, value.minute
+    if isinstance(value, datetime.time):
+        return None, None, value.hour, value.minute
+    if isinstance(value, datetime.date):
+        return value.day, value.month, None, None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return _da_numero_data(value)
+
+    testo = str(value).strip()
+    if not testo or testo.lower() in ("nan", "nat", "none"):
+        return None
+
+    formati = (
+        "%d/%m/%Y %H:%M", "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H.%M", "%d/%m/%Y %H.%M.%S",
+        "%Y/%m/%d %H:%M", "%Y/%m/%d %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M",
+        "%d-%m-%Y %H:%M", "%d.%m.%Y %H.%M", "%d.%m.%Y %H:%M", "%d/%m/%Y", "%Y-%m-%d",
+    )
+    for formato in formati:
+        try:
+            data = datetime.datetime.strptime(testo, formato)
+        except ValueError:
+            continue
+        if "%H" in formato:
+            return data.day, data.month, data.hour, data.minute
+        return data.day, data.month, None, None
+
+    try:
+        da_numero = _da_numero_data(float(testo))
+    except (TypeError, ValueError):
+        da_numero = None
+    if da_numero:
+        return da_numero
+
+    data = pd.to_datetime(testo, errors="coerce", dayfirst=True)
+    if not pd.isna(data):
+        if ":" in testo:
+            return data.day, data.month, data.hour, data.minute
+        return data.day, data.month, None, None
+
+    # ultima risorsa: estrazione con espressioni regolari
+    ora = re.search(r"(\d{1,2})[:.](\d{2})(?::\d{2})?\s*$", testo)
+    giorno_mese = re.match(r"\s*(\d{1,2})[/.\-](\d{1,2})(?:[/.\-]\d{2,4})?", testo)
+    ore = int(ora.group(1)) if ora else None
+    minuti = int(ora.group(2)) if ora else None
+    giorno = int(giorno_mese.group(1)) if giorno_mese else None
+    mese = int(giorno_mese.group(2)) if giorno_mese else None
+    if ore is None and giorno is None:
+        return None
+    return giorno, mese, ore, minuti
+
+
+def data_riga(riga, colonna_principale="Dt. Ingresso Prev."):
+    """
+    Data (DD/MM) del viaggio: dalla colonna principale oppure, se questa riporta
+    solo l'orario, dalla prima colonna data/ora della stessa riga con una data.
+    """
+    for colonna in (colonna_principale, "Dt.Uscita Prev.", "Dt.Ingresso Eff.",
+                    "Dt.Uscita Eff.", "Dt. Accesso"):
+        estratto = _estrai_data_ora(riga.get(colonna, ""))
+        if estratto and estratto[0] is not None:
+            return f"{estratto[0]:02d}/{estratto[1]:02d}"
+    return ""
+
+
 def format_hhmm(value):
     """Formatta i valori di tempo in formato HH:MM."""
-    if pd.isna(value) or value == "":
+    estratto = _estrai_data_ora(value)
+    if not estratto or estratto[2] is None:
         return ""
-    try:
-        dt = pd.to_datetime(value, errors="coerce")
-        if not pd.isna(dt):
-            return dt.strftime("%H:%M")
-        val = str(value).strip()
-        if re.match(r"^\d{1,2}\.\d{2}(:\d{2})?$", val):
-            val = val.replace(".", ":")
-        if re.match(r"^\d{1,2}:\d{2}:\d{2}$", val):
-            hh, mm, _ = val.split(":")
-            return f"{hh.zfill(2)}:{mm}"
-        if re.match(r"^\d{1,2}:\d{2}$", val):
-            hh, mm = val.split(":")
-            return f"{hh.zfill(2)}:{mm}"
-        return val
-    except Exception:
-        return str(value).strip()
+    return f"{estratto[2]:02d}:{estratto[3]:02d}"
+
+
+
 
 
 def format_ddmm(value):
     """Formatta le date in formato DD/MM."""
-    if pd.isna(value) or value == "":
+    estratto = _estrai_data_ora(value)
+    if not estratto or estratto[0] is None:
         return ""
-    try:
-        return pd.to_datetime(value, errors="coerce").strftime("%d/%m")
-    except Exception:
-        return str(value)
+    return f"{estratto[0]:02d}/{estratto[1]:02d}"
+
+
+
 
 
 def set_spola_style(ws, cell):
@@ -598,7 +683,7 @@ def create_labels_from_template(df, template_path, output_path, filtro_dpe_tipo_
                 ws_new["B22"].value = viaggio_text
                 ws_new["B22"].font  = Font(name="Lato Black", size=calcola_font_viaggio(viaggio_text), bold=True)
                 ws_new["B22"].alignment = Alignment(horizontal="center", vertical="center", wrap_text=False)
-                ws_new["H22"].value = format_ddmm(dt)
+                ws_new["H22"].value = format_ddmm(dt) or data_riga(row1)
                 ws_new["B29"].value = f"{clean_excel_text(row1.get('Sequenza', ''))} [IT]"
 
                 tipo_gestione = clean_excel_text(row1.get("Tipo Gestione", ""))
@@ -640,7 +725,7 @@ def create_labels_from_template(df, template_path, output_path, filtro_dpe_tipo_
                 ws_new["B54"].value = viaggio_text
                 ws_new["B54"].font  = Font(name="Lato Black", size=calcola_font_viaggio(viaggio_text), bold=True)
                 ws_new["B54"].alignment = Alignment(horizontal="center", vertical="center", wrap_text=False)
-                ws_new["H54"].value = format_ddmm(dt)
+                ws_new["H54"].value = format_ddmm(dt) or data_riga(row2)
                 ws_new["H54"].alignment = Alignment(wrap_text=False)
                 ws_new["B61"].value = f"{clean_excel_text(row2.get('Sequenza', ''))} [IT]"
 
