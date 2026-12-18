@@ -313,7 +313,8 @@ def calcola_tempi(orario, tipo, golden, isola, container=False):
 
 def aggiungi_tempi(df, liste):
     """Aggiunge le colonne Regola (categoria) / Disp / Conf / Chius."""
-    if df.empty:
+    attivo = bool((liste or {}).get("riquadro_tempi", True))
+    if df.empty or not attivo:
         for colonna in ("Regola", "Disp", "Conf", "Chius"):
             df[colonna] = ""
         return df
@@ -668,6 +669,21 @@ def calcola_font_viaggio(testo, font_base=88):
     return font_base
 
 
+def _da_numero_data(valore):
+    """Converte un numero Excel (frazione di giorno o seriale con data) in (g, m, h, mi)."""
+    try:
+        numero = float(valore)
+    except (TypeError, ValueError):
+        return None
+    if 0 <= numero < 1:                       # solo orario
+        minuti = int(round(numero * 24 * 60)) % (24 * 60)
+        return None, None, minuti // 60, minuti % 60
+    if 1 <= numero <= 2958465:                # seriale Excel (data, con eventuale ora)
+        istante = datetime.datetime(1899, 12, 30) + datetime.timedelta(days=numero)
+        return istante.day, istante.month, istante.hour, istante.minute
+    return None
+
+
 def _estrai_data_ora(value):
     """
     Estrae (giorno, mese, ore, minuti) da datetime/time o da stringhe in formati
@@ -688,9 +704,8 @@ def _estrai_data_ora(value):
         return None, None, value.hour, value.minute
     if isinstance(value, datetime.date):
         return value.day, value.month, None, None
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 1:
-        minuti = int(round(value * 24 * 60))
-        return None, None, minuti // 60, minuti % 60
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return _da_numero_data(value)
 
     testo = str(value).strip()
     if not testo or testo.lower() in ("nan", "nat", "none"):
@@ -709,6 +724,13 @@ def _estrai_data_ora(value):
         if "%H" in formato:
             return data.day, data.month, data.hour, data.minute
         return data.day, data.month, None, None
+
+    try:
+        da_numero = _da_numero_data(float(testo))
+    except (TypeError, ValueError):
+        da_numero = None
+    if da_numero:
+        return da_numero
 
     data = pd.to_datetime(testo, errors="coerce", dayfirst=True)
     if not pd.isna(data):
@@ -734,6 +756,19 @@ def format_hhmm(value):
     if not estratto or estratto[2] is None:
         return ""
     return f"{estratto[2]:02d}:{estratto[3]:02d}"
+
+
+def data_riga(riga, colonna_principale="Dt. Ingresso Prev."):
+    """
+    Data (DD/MM) del viaggio: dalla colonna principale oppure, se questa riporta
+    solo l'orario, dalla prima colonna data/ora della stessa riga con una data.
+    """
+    for colonna in (colonna_principale, "Dt.Uscita Prev.", "Dt.Ingresso Eff.",
+                    "Dt.Uscita Eff.", "Dt. Accesso"):
+        estratto = _estrai_data_ora(riga.get(colonna, ""))
+        if estratto and estratto[0] is not None:
+            return f"{estratto[0]:02d}/{estratto[1]:02d}"
+    return ""
 
 
 def format_ddmm(value):
@@ -971,7 +1006,7 @@ def create_labels_from_template(df, template_path, output_path, filtro_dpe_tipo_
                 ws_new["B22"].value = viaggio_text
                 ws_new["B22"].font  = Font(name="Lato Black", size=calcola_font_viaggio(viaggio_text), bold=True)
                 ws_new["B22"].alignment = Alignment(horizontal="center", vertical="center", wrap_text=False)
-                ws_new["H22"].value = format_ddmm(dt)
+                ws_new["H22"].value = format_ddmm(dt) or data_riga(row1)
                 ws_new["B29"].value = f"{clean_excel_text(row1.get('Sequenza', ''))} [IT]"
 
                 tipo_gestione = clean_excel_text(row1.get("Tipo Gestione", ""))
@@ -1013,7 +1048,7 @@ def create_labels_from_template(df, template_path, output_path, filtro_dpe_tipo_
                 ws_new["B54"].value = viaggio_text
                 ws_new["B54"].font  = Font(name="Lato Black", size=calcola_font_viaggio(viaggio_text), bold=True)
                 ws_new["B54"].alignment = Alignment(horizontal="center", vertical="center", wrap_text=False)
-                ws_new["H54"].value = format_ddmm(dt)
+                ws_new["H54"].value = format_ddmm(dt) or data_riga(row2)
                 ws_new["H54"].alignment = Alignment(wrap_text=False)
                 ws_new["B61"].value = f"{clean_excel_text(row2.get('Sequenza', ''))} [IT]"
 
@@ -1083,6 +1118,16 @@ def _area_amministratore():
             st.dataframe(corrispondenze)
 
         liste = golden_list.carica_liste(usa_cache=False)
+        attivo = st.checkbox(
+            "Riquadro tempi attivo (disponibilità / conferma / chiusura)",
+            value=bool(liste.get("riquadro_tempi", True)),
+            key="admin_riquadro_tempi",
+        )
+        if st.button("Salva interruttore", key="admin_salva_riquadro"):
+            liste["riquadro_tempi"] = bool(attivo)
+            ok, messaggio = golden_list.salva_liste(liste)
+            (st.success if ok else st.warning)(messaggio)
+
         sezione = st.selectbox(
             "Lista da modificare",
             ["Vettori golden list", "Container golden list", "Località Sicilia", "Località Sardegna"],
@@ -1107,6 +1152,7 @@ def _area_amministratore():
                 liste["container"] = nuove
             else:
                 liste["localita"][chiave] = nuove
+            liste["riquadro_tempi"] = bool(attivo)
             ok, messaggio = golden_list.salva_liste(liste)
             (st.success if ok else st.warning)(messaggio)
 

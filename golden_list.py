@@ -117,10 +117,18 @@ def _struttura(dati):
             localita[str(isola).strip().upper()] = sorted(set(nomi), key=str.upper)
     if not localita:
         localita = {k: sorted(set(v), key=str.upper) for k, v in LOCALITA_PREDEFINITE.items()}
+
+    valore = dati.get("riquadro_tempi", True)
+    if isinstance(valore, str):
+        riquadro_tempi = valore.strip().lower() not in ("0", "false", "no", "")
+    else:
+        riquadro_tempi = bool(valore)
+
     return {
         "vettori": sorted(set(vettori), key=str.upper) or list(VETTORI_PREDEFINITI),
         "container": sorted(set(container), key=str.upper),
         "localita": localita,
+        "riquadro_tempi": riquadro_tempi,
     }
 
 
