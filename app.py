@@ -215,6 +215,11 @@ def _trova_numero_sap(testo):
     return trovato.group(1) if trovato else ""
 
 
+def _nota_valida(testo):
+    """True se il testo contiene un numero di 6 o 7 cifre isolato."""
+    return bool(re.search(r"(?<![A-Za-z0-9])(\d{6,7})(?![0-9])", _testo_riga(testo)))
+
+
 def chiave_sap_riga(riga):
     """
     Numero di viaggio SAP del record.
@@ -643,9 +648,11 @@ def clean_excel_text(value):
 
 def formato_viaggio_dpe(row):
     """
-    Restituisce il valore da scrivere nella cella VIAGGIO per le etichette DPE.
-    Se 'Note Ing.' è presente e non vuota: 'NOTE (VIAGGIO)'
-    Altrimenti: 'VIAGGIO'
+    Valore da scrivere nella cella VIAGGIO per le etichette DPE.
+
+    - se nelle note c'e' il numero di viaggio SAP (7 cifre) si stampa quello;
+    - altrimenti, se 'Note Ing.' contiene un numero di 6 o 7 cifre: 'NOTA (VIAGGIO)';
+    - altrimenti: il numero di viaggio.
     """
     viaggio = clean_excel_text(row.get("Viaggio", ""))
     if not _trova_numero_sap(viaggio):
@@ -654,7 +661,7 @@ def formato_viaggio_dpe(row):
             if numero:
                 return numero
     nota = clean_excel_text(row.get("Note Ing.", ""))
-    if nota:
+    if nota and _nota_valida(nota):
         return f"{nota} ({viaggio})"
     return viaggio
 
